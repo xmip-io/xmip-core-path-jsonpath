@@ -3,7 +3,7 @@
 JSONPath path technology: RFC 9535 queries over a JSON Stream — child,
 descendant, index, slice, wildcard and filter selectors — the first match read,
 every match written, for promote, demote, route and process. A technology of
-[xmip-core-path](https://github.com/IlleNilsson/xmip-core-path).
+[xmip-core-path](https://github.com/xmip-io/xmip-core-path).
 
 `JsonPathLanguage` is the `PathLanguage` for the language `jsonpath`: a query compiles once, and the JSON a Message carries is parsed once for every JSON path reading it.
 
@@ -14,4 +14,4 @@ every character outside ASCII, as its `name-char` does.
 ## Verification
 
 The included workflow is manual-only and calls the versioned shared workflow at
-`IlleNilsson/.github@v1`.
+`xmip-io/.github@v1`.
