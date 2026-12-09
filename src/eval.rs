@@ -6,6 +6,7 @@
 use crate::query::{Comparison, Filter, Query, Segment, Selector, Step};
 use serde_json::Value;
 use std::cmp::Ordering;
+use std::iter;
 
 /// One step from a document's root towards a node.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -62,10 +63,7 @@ pub fn at_mut<'a>(root: &'a mut Value, location: &[Place]) -> Option<&'a mut Val
 
 /// `location` one `place` deeper, made once at its size.
 fn deeper(location: &[Place], place: Place) -> Location {
-    let mut deeper = Vec::with_capacity(location.len() + 1);
-    deeper.extend_from_slice(location);
-    deeper.push(place);
-    deeper
+    location.iter().cloned().chain(iter::once(place)).collect()
 }
 
 /// `node` first, then its children and theirs: array elements in order,
@@ -76,7 +74,10 @@ fn descend<'a>(location: Location, node: &'a Value, out: &mut Vec<(Location, &'a
     let at = out.len();
     out.push((location, node));
     for (place, child) in children(node) {
-        let deeper = deeper(&out[at].0, place);
+        let Some((here, _)) = out.get(at) else {
+            return;
+        };
+        let deeper = deeper(here, place);
         descend(deeper, child, out);
     }
 }
@@ -138,21 +139,33 @@ fn select<'a>(selector: &Selector, node: &'a Value) -> Vec<(Place, &'a Value)> {
 /// start. Past the end is left to the lookup.
 fn normal(index: i64, len: usize) -> Option<usize> {
     let len = i64::try_from(len).ok()?;
-    let position = if index < 0 { len + index } else { index };
+    let position = if index < 0 {
+        len.checked_add(index)?
+    } else {
+        index
+    };
     usize::try_from(position).ok()
 }
 
 /// RFC 9535 section 2.3.4.2.2, bounds normalized and clamped before stepping.
+/// `len` is at least 0 and an index from the end below 0, so no sum or
+/// difference here passes what an `i64` holds.
 fn slice(items: &[Value], start: Option<i64>, end: Option<i64>, step: i64) -> Vec<(Place, &Value)> {
     let len = i64::try_from(items.len()).unwrap_or(i64::MAX);
-    let normalize = |index: i64| if index < 0 { len + index } else { index };
+    let normalize = |index: i64| {
+        if index < 0 {
+            len.saturating_add(index)
+        } else {
+            index
+        }
+    };
     let mut out = Vec::new();
     let mut push = |position: i64| {
-        if let Some(at) = usize::try_from(position)
+        let found = usize::try_from(position)
             .ok()
-            .filter(|at| *at < items.len())
-        {
-            out.push((Place::Element(at), &items[at]));
+            .and_then(|at| Some((at, items.get(at)?)));
+        if let Some((at, item)) = found {
+            out.push((Place::Element(at), item));
         }
     };
     if step > 0 {
@@ -164,12 +177,14 @@ fn slice(items: &[Value], start: Option<i64>, end: Option<i64>, step: i64) -> Ve
             position = position.saturating_add(step);
         }
     } else if step < 0 {
-        let upper = normalize(start.unwrap_or(len - 1)).clamp(-1, len - 1);
-        let lower = normalize(end.unwrap_or(-len - 1)).clamp(-1, len - 1);
+        let last = len.saturating_sub(1);
+        let before = (-1_i64).saturating_sub(len);
+        let upper = normalize(start.unwrap_or(last)).clamp(-1, last);
+        let lower = normalize(end.unwrap_or(before)).clamp(-1, last);
         let mut position = upper;
         while position > lower {
             push(position);
-            position += step;
+            position = position.saturating_add(step);
         }
     }
     out

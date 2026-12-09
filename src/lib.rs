@@ -1,4 +1,14 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    warn(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        reason = "reads the content a Party sent: a length or offset that does not fit is \
+                  refused, never a panic; a test indexes what it checked, and its panic is \
+                  its failure"
+    )
+)]
 
 //! The `JSONPath` path technology — a technology of `xmip-core-path`.
 //!

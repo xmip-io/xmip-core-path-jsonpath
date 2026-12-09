@@ -130,6 +130,11 @@ impl Parser<'_> {
         }
     }
 
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a sign and digits that do not parse are a lone sign or too many digits, \
+                  which the refusal's quoted token shows"
+    )]
     fn integer(&mut self) -> Result<Option<i64>, ContractError> {
         let start = self.reader.offset();
         self.take("-");

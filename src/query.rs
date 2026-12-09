@@ -4,14 +4,14 @@
 use serde_json::Value;
 
 /// A whole query, root first. No segments is `$` alone.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Query {
     /// The segments after `$`, in order.
     pub segments: Vec<Segment>,
 }
 
 /// One segment: `.name`, `[...]` or their descendant forms `..name`, `..[...]`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Segment {
     /// Selects among the children of each current node.
     Child(Vec<Selector>),
@@ -21,7 +21,7 @@ pub enum Segment {
 }
 
 /// One selector inside a segment.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Selector {
     /// A member by name: `.name`, `['name']`, `["name"]`.
     Name(String),
@@ -44,7 +44,7 @@ pub enum Selector {
 
 /// A filter's test: a singular query under `@`, existence alone or compared
 /// against a literal.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Filter {
     /// The steps from the candidate node to the value under test.
     pub path: Vec<Step>,
@@ -53,7 +53,7 @@ pub struct Filter {
 }
 
 /// One step of a filter's singular query.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
     /// A member by name.
     Member(String),
