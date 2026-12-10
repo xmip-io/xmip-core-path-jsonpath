@@ -6,6 +6,7 @@
 use crate::query::{Comparison, Filter, Query, Segment, Selector, Step};
 use serde_json::Value;
 use std::cmp::Ordering;
+use std::iter;
 
 /// One step from a document's root towards a node.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -30,7 +31,7 @@ pub fn locate(root: &Value, query: &Query) -> Vec<Location> {
                 Segment::Child(selectors) => apply(selectors, &location, node, &mut next),
                 Segment::Descendant(selectors) => {
                     let mut all = Vec::new();
-                    descend(&location, node, &mut all);
+                    descend(location, node, &mut all);
                     for (place, found) in all {
                         apply(selectors, &place, found, &mut next);
                     }
@@ -44,7 +45,7 @@ pub fn locate(root: &Value, query: &Query) -> Vec<Location> {
 
 /// The node at `location`, if the document still has one there.
 #[must_use]
-pub fn at<'a>(root: &'a Value, location: &Location) -> Option<&'a Value> {
+pub fn at<'a>(root: &'a Value, location: &[Place]) -> Option<&'a Value> {
     location.iter().try_fold(root, |node, place| match place {
         Place::Member(name) => node.get(name.as_str()),
         Place::Element(index) => node.get(*index),
@@ -53,52 +54,58 @@ pub fn at<'a>(root: &'a Value, location: &Location) -> Option<&'a Value> {
 
 /// The node at `location`, mutably, if the document still has one there.
 #[must_use]
-pub fn at_mut<'a>(root: &'a mut Value, location: &Location) -> Option<&'a mut Value> {
+pub fn at_mut<'a>(root: &'a mut Value, location: &[Place]) -> Option<&'a mut Value> {
     location.iter().try_fold(root, |node, place| match place {
         Place::Member(name) => node.get_mut(name.as_str()),
         Place::Element(index) => node.get_mut(*index),
     })
 }
 
+/// `location` one `place` deeper, made once at its size.
+fn deeper(location: &[Place], place: Place) -> Location {
+    location.iter().cloned().chain(iter::once(place)).collect()
+}
+
 /// `node` first, then its children and theirs: array elements in order,
 /// object members in key order. RFC 9535 leaves member order open, and the
 /// parsed document keeps its members sorted, so this is the one order a
 /// reader will see.
-fn descend<'a>(location: &Location, node: &'a Value, out: &mut Vec<(Location, &'a Value)>) {
-    out.push((location.clone(), node));
+fn descend<'a>(location: Location, node: &'a Value, out: &mut Vec<(Location, &'a Value)>) {
+    let at = out.len();
+    out.push((location, node));
     for (place, child) in children(node) {
-        let mut deeper = location.clone();
-        deeper.push(place);
-        descend(&deeper, child, out);
+        let Some((here, _)) = out.get(at) else {
+            return;
+        };
+        let deeper = deeper(here, place);
+        descend(deeper, child, out);
     }
 }
 
-fn children(node: &Value) -> Vec<(Place, &Value)> {
-    match node {
-        Value::Array(items) => items
-            .iter()
-            .enumerate()
-            .map(|(index, item)| (Place::Element(index), item))
-            .collect(),
-        Value::Object(members) => members
-            .iter()
-            .map(|(name, member)| (Place::Member(name.clone()), member))
-            .collect(),
-        _ => Vec::new(),
-    }
+/// An array's elements or an object's members, each with its place, walked
+/// where they lie.
+fn children(node: &Value) -> impl Iterator<Item = (Place, &Value)> {
+    let (items, members) = match node {
+        Value::Array(items) => (Some(items.iter().enumerate()), None),
+        Value::Object(members) => (None, Some(members.iter())),
+        _ => (None, None),
+    };
+    let items = items.into_iter().flatten();
+    let members = members.into_iter().flatten();
+    items
+        .map(|(index, item)| (Place::Element(index), item))
+        .chain(members.map(|(name, member)| (Place::Member(name.clone()), member)))
 }
 
 fn apply<'a>(
     selectors: &[Selector],
-    location: &Location,
+    location: &[Place],
     node: &'a Value,
     out: &mut Vec<(Location, &'a Value)>,
 ) {
     for selector in selectors {
         for (place, child) in select(selector, node) {
-            let mut deeper = location.clone();
-            deeper.push(place);
-            out.push((deeper, child));
+            out.push((deeper(location, place), child));
         }
     }
 }
@@ -118,12 +125,11 @@ fn select<'a>(selector: &Selector, node: &'a Value) -> Vec<(Place, &'a Value)> {
                     .map(|item| vec![(Place::Element(position), item)])
             })
             .unwrap_or_default(),
-        Selector::Wildcard => children(node),
+        Selector::Wildcard => children(node).collect(),
         Selector::Slice { start, end, step } => node
             .as_array()
             .map_or_default(|items| slice(items, *start, *end, step.unwrap_or(1))),
         Selector::Filter(filter) => children(node)
-            .into_iter()
             .filter(|(_, child)| holds(filter, child))
             .collect(),
     }
@@ -133,21 +139,33 @@ fn select<'a>(selector: &Selector, node: &'a Value) -> Vec<(Place, &'a Value)> {
 /// start. Past the end is left to the lookup.
 fn normal(index: i64, len: usize) -> Option<usize> {
     let len = i64::try_from(len).ok()?;
-    let position = if index < 0 { len + index } else { index };
+    let position = if index < 0 {
+        len.checked_add(index)?
+    } else {
+        index
+    };
     usize::try_from(position).ok()
 }
 
 /// RFC 9535 section 2.3.4.2.2, bounds normalized and clamped before stepping.
+/// `len` is at least 0 and an index from the end below 0, so no sum or
+/// difference here passes what an `i64` holds.
 fn slice(items: &[Value], start: Option<i64>, end: Option<i64>, step: i64) -> Vec<(Place, &Value)> {
     let len = i64::try_from(items.len()).unwrap_or(i64::MAX);
-    let normalize = |index: i64| if index < 0 { len + index } else { index };
+    let normalize = |index: i64| {
+        if index < 0 {
+            len.saturating_add(index)
+        } else {
+            index
+        }
+    };
     let mut out = Vec::new();
     let mut push = |position: i64| {
-        if let Some(at) = usize::try_from(position)
+        let found = usize::try_from(position)
             .ok()
-            .filter(|at| *at < items.len())
-        {
-            out.push((Place::Element(at), &items[at]));
+            .and_then(|at| Some((at, items.get(at)?)));
+        if let Some((at, item)) = found {
+            out.push((Place::Element(at), item));
         }
     };
     if step > 0 {
@@ -156,15 +174,17 @@ fn slice(items: &[Value], start: Option<i64>, end: Option<i64>, step: i64) -> Ve
         let mut position = lower;
         while position < upper {
             push(position);
-            position += step;
+            position = position.saturating_add(step);
         }
     } else if step < 0 {
-        let upper = normalize(start.unwrap_or(len - 1)).clamp(-1, len - 1);
-        let lower = normalize(end.unwrap_or(-len - 1)).clamp(-1, len - 1);
+        let last = len.saturating_sub(1);
+        let before = (-1_i64).saturating_sub(len);
+        let upper = normalize(start.unwrap_or(last)).clamp(-1, last);
+        let lower = normalize(end.unwrap_or(before)).clamp(-1, last);
         let mut position = upper;
         while position > lower {
             push(position);
-            position += step;
+            position = position.saturating_add(step);
         }
     }
     out
@@ -223,9 +243,13 @@ mod tests {
     use serde_json::json;
 
     fn found(root: &Value, text: &str) -> Vec<Value> {
-        locate(root, &parse(text).expect("parses"))
+        locate(root, &parse(text).expect("the query should parse"))
             .iter()
-            .map(|location| at(root, location).expect("located").clone())
+            .map(|location| {
+                at(root, location)
+                    .expect("the location should reach a node")
+                    .clone()
+            })
             .collect()
     }
 
@@ -347,12 +371,17 @@ mod tests {
     #[test]
     fn a_location_reaches_the_node_mutably() {
         let mut doc = store();
-        let locations = locate(&doc, &parse("$..price").expect("parses"));
+        let locations = locate(&doc, &parse("$..price").expect("the query should parse"));
         assert_eq!(locations.len(), 4);
         for location in &locations {
-            *at_mut(&mut doc, location).expect("reaches") = json!(0);
+            *at_mut(&mut doc, location).expect("the location should reach the node") = json!(0);
         }
         assert_eq!(found(&doc, "$..price"), vec![json!(0); 4]);
-        assert_eq!(at(&doc, &vec![Place::Member("x".into())]), None);
+        assert_eq!(at(&doc, &[Place::Member("x".into())]), None);
+        // A step past every bound walks no further than the array.
+        assert_eq!(
+            found(&json!([0, 1, 2]), "$[1::9223372036854775807]"),
+            vec![json!(1)]
+        );
     }
 }

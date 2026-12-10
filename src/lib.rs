@@ -1,4 +1,14 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    warn(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        reason = "reads the content a Party sent: a length or offset that does not fit is \
+                  refused, never a panic; a test indexes what it checked, and its panic is \
+                  its failure"
+    )
+)]
 
 //! The `JSONPath` path technology — a technology of `xmip-core-path`.
 //!
@@ -35,6 +45,7 @@ use serde_json::Value;
 use xcore::ScalarValue;
 
 /// The language `jsonpath`.
+#[derive(Debug)]
 pub struct JsonPathLanguage;
 
 impl PathLanguage for JsonPathLanguage {
@@ -117,38 +128,38 @@ mod tests {
         let content = Content::of(&store);
         let read = |p: &str| compiled(p)?.read(&content);
         assert_eq!(
-            read("$.store.bicycle.color").expect("reads"),
+            read("$.store.bicycle.color").expect("the query should read"),
             Some(ScalarValue::Text("red".into()))
         );
         assert_eq!(
-            read("$.store.bicycle.stock").expect("reads"),
+            read("$.store.bicycle.stock").expect("the query should read"),
             Some(ScalarValue::Integer(3))
         );
         assert_eq!(
-            read("$.store.book[-1].price").expect("reads"),
+            read("$.store.book[-1].price").expect("the query should read"),
             Some(ScalarValue::Decimal(22.99))
         );
         assert_eq!(
-            read("$..isbn").expect("reads"),
+            read("$..isbn").expect("the query should read"),
             Some(ScalarValue::Text("0-553".into()))
         );
         assert_eq!(
-            read("$.store.book[1:].title").expect("reads"),
+            read("$.store.book[1:].title").expect("the query should read"),
             Some(ScalarValue::Text("Moby".into()))
         );
         assert_eq!(
-            read("$.store.book[?@.price > 20].title").expect("reads"),
+            read("$.store.book[?@.price > 20].title").expect("the query should read"),
             Some(ScalarValue::Text("Lord".into()))
         );
         assert_eq!(
-            read("$.store.book[*].title").expect("reads"),
+            read("$.store.book[*].title").expect("the query should read"),
             Some(ScalarValue::Text("Sayings".into()))
         );
         assert_eq!(
-            read("$.store.book[?@.price > 100].title").expect("reads"),
+            read("$.store.book[?@.price > 100].title").expect("the query should read"),
             None
         );
-        assert_eq!(read("$.nowhere").expect("reads"), None);
+        assert_eq!(read("$.nowhere").expect("the query should read"), None);
         assert!(read("$.store.book").is_err());
         assert!(read("$").is_err());
         assert!(read("store.book").is_err());
@@ -161,7 +172,7 @@ mod tests {
         let refused = JsonPathLanguage
             .compile("$.store", &bound)
             .map(drop)
-            .expect_err("refused");
+            .expect_err("a bound namespace should be refused");
         assert_eq!(
             refused.message,
             "jsonpath has no namespaces, and the path binds o"
@@ -173,18 +184,21 @@ mod tests {
         let mut rewriting = Rewriting::of(&stream(STORE), StreamId::new(2));
         let mut write =
             |p: &str, v: ScalarValue| compiled(p).and_then(|c| c.write(&mut rewriting, v));
-        write("$.store.book[*].price", ScalarValue::Integer(1)).expect("writes all");
-        write("$..color", ScalarValue::Text("blue".into())).expect("writes");
-        write("$.store.book[?@.isbn].isbn", ScalarValue::Null).expect("writes");
-        write("$.store.bicycle", ScalarValue::Bool(false)).expect("writes a structure");
+        write("$.store.book[*].price", ScalarValue::Integer(1))
+            .expect("the query should write every match");
+        write("$..color", ScalarValue::Text("blue".into())).expect("the query should write");
+        write("$.store.book[?@.isbn].isbn", ScalarValue::Null).expect("the query should write");
+        write("$.store.bicycle", ScalarValue::Bool(false))
+            .expect("the query should write over a structure");
         assert!(write("$.store.nothing", ScalarValue::Integer(0)).is_err());
         assert!(write("$.store.book[9].price", ScalarValue::Integer(0)).is_err());
         assert!(write("$.store", ScalarValue::Binary(vec![1])).is_err());
         assert!(write("$[", ScalarValue::Null).is_err());
-        let out = rewriting.finish().expect("finishes");
+        let out = rewriting.finish().expect("the rewriting should finish");
         assert_eq!(out.id(), StreamId::new(2));
         assert_eq!(out.media_type(), Some("application/json"));
-        let back: Value = serde_json::from_slice(out.load().expect("held")).expect("json");
+        let held = out.load().expect("the new Stream should be held");
+        let back: Value = serde_json::from_slice(held).expect("the new Stream should be JSON");
         assert_eq!(
             back,
             serde_json::json!({"store": {"book": [
@@ -198,7 +212,7 @@ mod tests {
     #[test]
     fn a_stream_that_is_not_json_is_refused() {
         let broken = stream("{nope");
-        let query = compiled("$.a").expect("compiles");
+        let query = compiled("$.a").expect("the query should compile");
         assert!(query.read(&Content::of(&broken)).is_err());
         assert!(
             query

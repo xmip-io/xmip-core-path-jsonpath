@@ -6,6 +6,7 @@ use crate::query::{Comparison, Filter, Query, Segment, Selector, Step};
 use codec::char_reader::CharReader;
 use contract::ContractError;
 use serde_json::Value;
+use std::fmt;
 
 /// Parse `text` as a query.
 ///
@@ -38,11 +39,9 @@ impl Parser<'_> {
     }
 
     fn expect(&mut self, symbol: char) -> Result<(), ContractError> {
-        if self.reader.eat(symbol) {
-            Ok(())
-        } else {
-            Err(self.refuse(&format!("expected {symbol:?}")))
-        }
+        self.reader
+            .eat(symbol)
+            .ok_or_else(|| self.refuse(format_args!("expected {symbol:?}")))
     }
 
     /// RFC 9535 blank space: space, tab, line feed and carriage return, and
@@ -52,7 +51,7 @@ impl Parser<'_> {
             .take_while(|symbol| matches!(symbol, ' ' | '\t' | '\n' | '\r'));
     }
 
-    fn refuse(&self, why: &str) -> ContractError {
+    fn refuse(&self, why: impl fmt::Display) -> ContractError {
         ContractError {
             message: format!(
                 "query {:?} at {}: {why}",
@@ -131,6 +130,11 @@ impl Parser<'_> {
         }
     }
 
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a sign and digits that do not parse are a lone sign or too many digits, \
+                  which the refusal's quoted token shows"
+    )]
     fn integer(&mut self) -> Result<Option<i64>, ContractError> {
         let start = self.reader.offset();
         self.take("-");
@@ -142,7 +146,7 @@ impl Parser<'_> {
         token
             .parse()
             .map(Some)
-            .map_err(|_| self.refuse(&format!("{token} is not an integer")))
+            .map_err(|_| self.refuse(format_args!("{token} is not an integer")))
     }
 
     fn index_or_slice(&mut self) -> Result<Selector, ContractError> {
@@ -192,7 +196,7 @@ impl Parser<'_> {
                 'b' => '\u{8}',
                 'f' => '\u{c}',
                 '/' | '\\' | '\'' | '"' => escaped,
-                _ => return Err(self.refuse(&format!("unknown escape \\{escaped}"))),
+                _ => return Err(self.refuse(format_args!("unknown escape \\{escaped}"))),
             });
         }
     }
@@ -275,7 +279,7 @@ mod tests {
     use serde_json::json;
 
     fn segments(text: &str) -> Vec<Segment> {
-        parse(text).expect("parses").segments
+        parse(text).expect("the query should parse").segments
     }
 
     #[test]
